@@ -78,6 +78,49 @@ cached_game_details = {
 
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
 
+# ==========================================
+# СОХРАНЕНИЕ СОСТОЯНИЯ (переживает перезагрузку)
+# ==========================================
+
+STATE_FILE = "bot_state.json"
+
+
+def save_state():
+    """Сохраняет ID последнего сообщения в канале, чтобы после
+    перезагрузки бот мог удалить старое сообщение."""
+    try:
+        with open(STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump({"last_message_id": last_message_id, "channel_id": CHANNEL_ID}, f)
+    except Exception as e:
+        logging.error(f"❌ Ошибка сохранения состояния: {e}")
+
+
+def load_state() -> dict:
+    """Загружает сохранённое состояние (если есть)."""
+    try:
+        if os.path.exists(STATE_FILE):
+            with open(STATE_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+    except Exception as e:
+        logging.warning(f"⚠️ Не удалось загрузить состояние: {e}")
+    return {}
+
+
+async def cleanup_old_message_on_startup():
+    """Удаляет старое сообщение из канала, оставшееся с прошлой сессии."""
+    global last_message_id
+    state = load_state()
+    old_msg_id = state.get("last_message_id")
+    old_chat_id = state.get("channel_id") or CHANNEL_ID
+    if old_msg_id:
+        try:
+            await bot.delete_message(chat_id=old_chat_id, message_id=old_msg_id)
+            logging.info(f"🗑️ Удалено старое сообщение {old_msg_id} после перезагрузки")
+        except Exception as e:
+            logging.warning(f"⚠️ Не удалось удалить старое сообщение {old_msg_id} после перезагрузки: {e}")
+        last_message_id = None
+        save_state()
+
 
 # ==========================================
 # INLINE-РЕЖИМ
@@ -388,6 +431,7 @@ async def delete_old_message():
             logging.warning(f"Не удалось удалить сообщение {last_message_id}: {e}")
         finally:
             last_message_id = None
+            save_state()  # очищаем файл, чтобы не удалять повторно после рестарта
 
 
 async def send_idle_message():
@@ -405,6 +449,7 @@ async def send_idle_message():
             link_preview_options=NO_PREVIEW
         )
         last_message_id = msg.message_id
+        save_state()  # <-- запоминаем ID для удаления после перезагрузки
         logging.info("✅ Отправлено сообщение о простое")
     except Exception as e:
         logging.error(f"❌ Ошибка отправки сообщения о простое: {e}")
@@ -442,6 +487,7 @@ async def send_game_update(game_id: str, game_name: str, session: ClientSession)
             reply_markup=keyboard
         )
         last_message_id = msg.message_id
+        save_state()  # <-- запоминаем ID для удаления после перезагрузки
         logging.info(f"✅ Отправлено новое сообщение: {details['name']}")
     except Exception as e:
         logging.error(f"❌ Ошибка отправки фото: {e}")
@@ -453,6 +499,7 @@ async def send_game_update(game_id: str, game_name: str, session: ClientSession)
             reply_markup=keyboard
         )
         last_message_id = msg.message_id
+        save_state()  # <-- и для текстового фолбэка тоже
 
     # Проверяем, есть ли друзья в игре и поддерживает ли игра кооп
     friends_in_game = await get_friends_playing_same_game(session, game_id)
@@ -944,6 +991,7 @@ async def steam_monitor():
                             except Exception as e:
                                 logging.error(f"❌ Ошибка редактирования сообщения: {e}")
                                 last_message_id = None
+                                save_state()
                 else:
                     if last_game_id is not None:
                         logging.info(f"{EMOJIS['STOP']} Игра завершена.")
@@ -1110,6 +1158,9 @@ async def main():
     except Exception as e:
         logging.error(f"❌ Не удалось получить username бота: {e}")
         BOT_USERNAME = "Steambotik"
+
+    # Удаляем старое сообщение из канала, оставшееся с прошлой сессии
+    await cleanup_old_message_on_startup()
 
     # Загружаем кэш бесплатных игр
     load_free_games_cache()
